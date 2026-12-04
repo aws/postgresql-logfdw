@@ -8,6 +8,7 @@ on:
 jobs:
   build-and-test:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest]
         version: [master, REL_18_STABLE, REL_17_STABLE, REL_16_STABLE, REL_15_STABLE, REL_14_STABLE]
@@ -21,7 +22,6 @@ jobs:
       - name: Checkout and build PostgreSQL code
         run: |
           sudo apt-get update -qq
-          sudo apt-key adv --keyserver keyserver.ubuntu.com --recv-keys E298A3A825C0D65DFD57CBB651716619E084DAB9
           sudo apt-get install -qq acl bison flex libssl-dev libreadline-dev
           rm -rf postgres
           git clone --branch ${{ matrix.version }} https://github.com/postgres/postgres.git
@@ -56,3 +56,70 @@ jobs:
           popd
           # Clean the directory
           rm -rf postgres
+
+  # Build PostgreSQL and log_fdw with meson under AddressSanitizer and
+  # UndefinedBehaviorSanitizer. Sanitizers are enabled for these meson builds
+  # only, to keep the other jobs fast.
+  meson-sanitizers:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        version: [REL_19_STABLE, REL_18_STABLE]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+
+    env:
+      # Sanitizer runtime options, aligned with PostgreSQL's own CI.
+      # - detect_leaks=0: PostgreSQL memory contexts free memory in bulk,
+      #   causing false positives.
+      # - abort_on_error=1: make reports fatal so the tests fail.
+      ASAN_OPTIONS: print_stacktrace=1:disable_coredump=0:abort_on_error=1:detect_leaks=0
+      UBSAN_OPTIONS: print_stacktrace=1:disable_coredump=0:abort_on_error=1:verbosity=2
+
+    steps:
+      - name: Test details
+        run: echo Build and test log_fdw with ASan and UBSan on ${{ matrix.os }} with PostgreSQL ${{ matrix.version }} branch
+
+      # ASan's shadow memory layout can fail with the high mmap randomization
+      # used by recent kernels.
+      - name: Reduce ASLR entropy for ASan
+        run: sudo sysctl -w vm.mmap_rnd_bits=28
+
+      - name: Checkout and build PostgreSQL code
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qq bison flex libssl-dev libreadline-dev meson ninja-build pkg-config
+          git clone --depth 1 --branch ${{ matrix.version }} https://github.com/postgres/postgres.git
+          cd postgres
+          meson setup build --prefix=$PWD/inst --buildtype=debug -Dcassert=true \
+            -Db_sanitize=address,undefined -Dc_args=-fno-sanitize-recover=all
+          ninja -C build install
+
+      - name: Checkout logfdw extension code
+        uses: actions/checkout@v7 # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+        with:
+          path: postgresql-logfdw
+
+      - name: Build and test logfdw extension
+        run: |
+          cd postgresql-logfdw
+          meson setup build -Dpg_config=$GITHUB_WORKSPACE/postgres/inst/bin/pg_config \
+            -Db_sanitize=address,undefined -Dc_args=-fno-sanitize-recover=all
+          ninja -C build
+          ninja -C build install
+          meson test -C build --print-errorlogs
+
+      # Sanitizer reports go to the server logs: pg_regress's postmaster.log,
+      # and the logging_collector files under the temp instance's data dir.
+      - name: Upload test logs
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7 # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+        with:
+          name: meson-sanitizers-logs-${{ matrix.os }}-${{ matrix.version }}
+          path: |
+            postgresql-logfdw/build/meson-logs
+            postgresql-logfdw/build/regression.diffs
+            postgresql-logfdw/build/log
+            postgresql-logfdw/build/tmp_check/data/log
+          retention-days: 7
