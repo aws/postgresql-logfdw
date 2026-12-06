@@ -570,6 +570,34 @@ fileBeginForeignScan(ForeignScanState *node, int eflags)
 	if (eflags & EXEC_FLAG_EXPLAIN_ONLY)
 		return;
 
+	/*
+	 * XXX SANITIZER CANARY -- throwaway, do not merge.  Deliberately trigger
+	 * an ASan or UBSan report to exercise CI's failure and log-upload path.
+	 * Runtime values (volatile/atoi) keep the compiler from folding the bugs
+	 * at build time.  Inert unless LOGFDW_SANITIZER_CANARY is set.
+	 */
+	{
+		const char *canary = getenv("LOGFDW_SANITIZER_CANARY");
+
+		if (canary != NULL && strcmp(canary, "asan") == 0)
+		{
+			volatile int one = atoi("1");
+			char	   *p = malloc(8);
+
+			elog(LOG, "log_fdw sanitizer canary: triggering ASan heap-buffer-overflow");
+			p[7 + one] = 'x';	/* writes p[8]: one past the end */
+			free(p);
+		}
+		else if (canary != NULL && strcmp(canary, "ubsan") == 0)
+		{
+			volatile int one = atoi("1");
+			volatile int big = INT_MAX;
+
+			elog(LOG, "log_fdw sanitizer canary: triggering UBSan signed overflow");
+			elog(LOG, "log_fdw sanitizer canary: %d", big + one);	/* INT_MAX + 1 */
+		}
+	}
+
 	/* Fetch options of foreign table */
 	fileGetOptions(RelationGetRelid(node->ss.ss_currentRelation),
 				   &filename, &options);

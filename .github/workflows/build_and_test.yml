@@ -76,6 +76,9 @@ jobs:
       # - abort_on_error=1: make reports fatal so the tests fail.
       ASAN_OPTIONS: print_stacktrace=1:disable_coredump=0:abort_on_error=1:detect_leaks=0
       UBSAN_OPTIONS: print_stacktrace=1:disable_coredump=0:abort_on_error=1:verbosity=2
+      # XXX SANITIZER CANARY -- throwaway, do not merge.  Inherited by the
+      # temp-instance server; makes log_fdw.c trigger a deliberate report.
+      LOGFDW_SANITIZER_CANARY: ${{ matrix.version == 'REL_19_STABLE' && 'asan' || 'ubsan' }}
 
     steps:
       - name: Test details
